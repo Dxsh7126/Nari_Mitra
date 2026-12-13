@@ -8,9 +8,9 @@
 [![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
 [![TensorFlow Lite](https://img.shields.io/badge/TFLite-Edge%20AI-FF6F00?style=for-the-badge&logo=tensorflow&logoColor=white)](https://tensorflow.org/lite)
 [![Deployed on Render](https://img.shields.io/badge/Deployed%20on-Render-46E3B7?style=for-the-badge&logo=render&logoColor=white)](https://render.com)
-[![Twilio](https://img.shields.io/badge/Twilio-Voice%20API-F22F46?style=for-the-badge&logo=twilio&logoColor=white)](https://twilio.com)
+[![Twilio](https://img.shields.io/badge/Twilio-Voice%20%26%20SMS-F22F46?style=for-the-badge&logo=twilio&logoColor=white)](https://twilio.com)
 
-**A real-time acoustic aggression detector with a 10-second failsafe and a simultaneous multi-contact emergency voice blast — all within ~14 seconds of a single tap.**
+**A real-time acoustic aggression detector with a 10-second failsafe, simultaneous multi-contact emergency voice & SMS blast, and live GPS tracking with turn-by-turn navigation — all within ~14 seconds of a single tap.**
 
 </div>
 
@@ -18,7 +18,7 @@
 
 ## 📖 Overview
 
-Nari Mitra is a Flutter-based Android safety application that uses a lightweight on-device CNN to classify the acoustic environment in real time. All threat detection runs **entirely on the device** — no audio is ever transmitted to a server during inference. The cloud layer is invoked only at the exact moment a confirmed emergency requires action: placing simultaneous voice calls to every registered emergency contact.
+Nari Mitra is a Flutter-based Android safety application that uses a lightweight on-device CNN to classify the acoustic environment in real time. All threat detection runs **entirely on the device** — no audio is ever transmitted to a server during inference. The cloud layer is invoked only at the exact moment a confirmed emergency requires action: placing simultaneous voice calls and SMS alerts with a live tracking link to every registered emergency contact, and streaming live GPS updates to a real-time web map.
 
 The system is built around two core principles:
 
@@ -36,11 +36,12 @@ The system is built around two core principles:
 | 🎛️ **Dual-Gate Audio Filter** | RMS Silence Gate + Zero Crossing Rate filter reject silence and non-speech before inference — preserves battery. |
 | 🗳️ **Temporal Majority Voting** | 2-of-3 window vote required to confirm aggression — cuts false positives by ~40%. |
 | ⏱️ **10-Second Failsafe Buffer** | Confirmed aggression triggers a high-visibility countdown with double-pulse vibration. User can cancel false alarms at any point. |
-| 📞 **Multi-Contact SOS Blast** | Simultaneous Twilio voice calls placed to all registered emergency contacts the moment the countdown expires. |
+| 📞 **Multi-Contact SOS Blast** | Simultaneous Twilio voice calls **and SMS alerts** (with a live tracking link) sent to all registered emergency contacts the moment the countdown expires. |
+| 📍 **Live GPS Tracking & Navigation** | Captures initial GPS (`SosSession`) at SOS trigger and streams fresh coordinates every 10 seconds to `/track/<session_id>`. Responders get a live Leaflet/OpenStreetMap web map with distance, compass bearing, OSRM turn-by-turn driving directions, and 30 m auto-rerouting. |
 | 🎙️ **Stealth Evidence Recorder** | 30-second background WAV recording begins silently at SOS trigger — saved to Android's sandboxed `ApplicationDocumentsDirectory`. |
 | 🔒 **Evidence Vault** | In-app browser to review, play back, and delete all recorded evidence files with decoded timestamps. |
 | 👥 **Native Contact Picker** | Selects emergency contacts directly from the device address book via the OS-native picker. |
-| ☁️ **Render Cloud Backend** | Flask + Gunicorn backend handles Twilio credential proxying securely. |
+| ☁️ **Render Cloud Backend** | Flask + Gunicorn backend handles Twilio credential proxying, SOS session tracking, and the live responder web view. |
 | 💓 **UptimeRobot Keepalive** | External cron pings `/ping` every 14 minutes to prevent Render free-tier cold starts. |
 
 ---
@@ -73,33 +74,43 @@ The system is built around two core principles:
 │       │   [ ✅  I AM SAFE — CANCEL ]                  │        │
 │       └──────────────────────┬────────────────────────┘        │
 │                              │  Timer expires                   │
+│             LocationService.getCurrentPosition()                │
+│             + SosSession (SOS-<ts>-<rand>)                      │
+│                              │                                  │
 │           Future.wait() — fires both concurrently               │
 │        ┌─────────────────────┴──────────────────────┐          │
 │        │                                            │          │
 │  🎙️ Stealth Recorder                        📡 HTTP POST       │
 │  evidence_<ts>.wav                          /sos  →  Render    │
-│  ApplicationDocumentsDirectory                                  │
-│  30 s · sandboxed · invisible                                   │
+│  ApplicationDocumentsDirectory              (+ contacts, GPS,   │
+│  30 s · sandboxed · invisible                session_id)        │
+│                                                     │          │
+│                                             📡 Every 10 s       │
+│                                             POST /track/<id>    │
 └─────────────────────────────────────────────────────────────────┘
                                       │ HTTPS
                   ┌───────────────────▼───────────────────┐
                   │  Render  ·  Gunicorn  ·  Flask        │
                   │  POST /sos                             │
-                  │  for number in contacts:              │
+                  │    for number in contacts:            │
                   │      twilio.calls.create()            │
-                  │  → { call_sids: [...] }               │
-                  └───────────────────┬───────────────────┘
-                                      │
-                          ┌───────────▼──────────┐
-                          │  Twilio Voice API    │
-                          │  Outbound call blast │
-                          │  "Emergency alert.   │
-                          │   Your contact may   │
-                          │   be in danger..."   │
-                          └──────────────────────┘
+                  │      twilio.messages.create()         │
+                  │        (link → /track/<session_id>)   │
+                  │  POST /track/<session_id>             │
+                  │  GET  /track/<session_id>/location    │
+                  │  GET  /track/<session_id>  (Web Map)  │
+                  └─────────┬───────────────────┬─────────┘
+                            │                   │
+             ┌──────────────▼─────────┐  ┌──────▼───────────────────┐
+             │  Twilio Voice & SMS    │  │  Responder Browser       │
+             │  Call + Tracking SMS   │  │  Leaflet + OpenStreetMap │
+             │  "Emergency alert.     │  │  5 s poll · Distance/Dir │
+             │   Your contact may     │  │  OSRM Turn-by-Turn Route │
+             │   be in danger..."     │  │  30 m Auto-Rerouting     │
+             └────────────────────────┘  └──────────────────────────┘
 ```
 
-**End-to-end latency: ~14 seconds** from single tap to emergency contacts' phones ringing.
+**End-to-end latency: ~14 seconds** from single tap to emergency contacts' phones ringing (plus GPS lock acquisition if not already cached).
 
 ---
 
@@ -171,6 +182,7 @@ Before MFCC extraction runs, two signal gates filter out frames that cannot cont
 - Full-screen danger border, `CircularProgressIndicator` countdown ring
 - Double-pulse haptic pattern `[0, 400, 150, 400, 150, 400]` repeating every second
 - Full-width 64 px green **"I AM SAFE — CANCEL"** button — maximum target size for stressed interaction
+- On expiry, captures high-accuracy GPS (`LocationService.getCurrentPosition()`), creates a `SosSession`, triggers `/sos` + stealth recording via `Future.wait()`, and begins 10-second live location updates (falls back to sending SOS without GPS if location is unavailable)
 
 ### Evidence Vault
 - Lists all `evidence_*.wav` files sorted newest-first
@@ -184,37 +196,61 @@ Before MFCC extraction runs, two signal gates filter out frames that cannot cont
 
 ### `sos_backend.py` — Flask + Gunicorn on Render
 
-The backend exists as a **secure credential proxy**. Embedding Twilio credentials in a compiled APK is a critical security flaw — they are extractable via standard reverse-engineering tools. The Flask server holds all secrets in environment variables; the app knows only the HTTPS endpoint URL.
+The backend exists as a **secure credential proxy** and **live tracking server**. Embedding Twilio credentials in a compiled APK is a critical security flaw — they are extractable via standard reverse-engineering tools. The Flask server holds all secrets in environment variables; the app knows only the HTTPS endpoint URL.
 
 **Endpoints:**
 
 | Method | Route | Purpose |
 |---|---|---|
-| `POST` | `/sos` | Receives contacts list, fires Twilio call blast |
+| `POST` | `/sos` | Receives contacts list, optional `session_id`, and initial `location`; creates SOS session and fires Twilio voice calls + SMS alerts |
+| `POST` | `/track/<session_id>` | Receives periodic GPS updates (`latitude`, `longitude`, `accuracy`) from the victim's device |
+| `GET` | `/track/<session_id>` | Serves the live Leaflet + OpenStreetMap tracking & OSRM navigation web page |
+| `GET` | `/track/<session_id>/location` | JSON polling endpoint returning current session status, victim coordinates, and `last_updated` |
+| `POST` | `/gps-test` | Debug endpoint that logs and echoes `session_id` and `location` payloads |
 | `GET` | `/health` | Liveness probe with credential check |
 | `GET` | `/ping` | Minimal ping for UptimeRobot keepalive |
 
-**Request format:**
+**Request format (`POST /sos`):**
 ```json
 {
   "contacts": ["+919876543210", "+917654321098"],
   "threat_score": 0.917,
-  "votes": 3
+  "votes": 3,
+  "session_id": "SOS-1793697469269-928099",
+  "location": {
+    "latitude": 26.8554,
+    "longitude": 75.8051,
+    "accuracy": 10.5
+  }
 }
 ```
+*(If GPS acquisition fails on the device, `session_id` and `location` are omitted and the SOS alert still fires.)*
 
-**Response:**
+**Response (`POST /sos`):**
 ```json
 {
   "status": "calls_initiated",
+  "session_id": "SOS-1793697469269-928099",
   "call_sids": ["CA3f2d...", "CA7a19..."],
-  "failed": []
+  "failed": [],
+  "sms_sids": ["SM8a1c...", "SM4b2e..."],
+  "sms_failed": []
 }
 ```
 
-### Why Phone Calls Over Push Notifications
+### Live Tracking & Turn-by-Turn Navigation (`/track/<session_id>`)
 
-A ringing phone demands attention. A push notification can be silenced passively, dismissed reflexively, or missed entirely. A call persists until answered or timed out and activates a deeply conditioned human urgency response — critical when the contact may be driving, in a meeting, or in a noisy environment.
+Once `/sos` succeeds and a `SosSession` exists, `SosService.startLocationTracking()` sends fresh high-accuracy GPS coordinates to `POST /track/<session_id>` every **10 seconds** while the app remains active. Each contact receives a Twilio SMS containing the live tracking URL (`https://nari-mitra-backend.onrender.com/track/<session_id>`).
+
+Opening that link loads an interactive dark-mode tracking page powered by **Leaflet (`1.9.4`)**, **OpenStreetMap**, and **OSRM**:
+- **Live victim marker** — polls `GET /track/<session_id>/location` every **5 seconds** and displays GPS accuracy (`±m`).
+- **Responder GPS tracking** — uses browser `navigator.geolocation.watchPosition` to show the responder's live position alongside straight-line Haversine distance and compass bearing (`N`–`NW`).
+- **Turn-by-turn road routing** — clicking **START NAVIGATION** queries `router.project-osrm.org/route/v1/driving/...` to draw the road polyline, show distance + ETA, and render step-by-step street instructions.
+- **Automatic rerouting** — recalculates the route automatically whenever either the victim or responder moves `>= 30` meters (`REROUTE_DISTANCE_METERS = 30`).
+
+### Why Phone Calls (+ Tracking SMS) Over Push Notifications
+
+A ringing phone demands attention. A push notification can be silenced passively, dismissed reflexively, or missed entirely. A call persists until answered or timed out and activates a deeply conditioned human urgency response — critical when the contact may be driving, in a meeting, or in a noisy environment. Immediately pairing the call with a Twilio SMS gives every contact a one-tap live map link to locate and navigate to the user.
 
 The TwiML message uses deliberate 1-second pauses between short sentences to ensure comprehension even if the contact answers mid-message:
 
@@ -235,21 +271,22 @@ Render's free tier sends `SIGTERM` after 15 minutes of zero inbound traffic. A s
 | `tflite_flutter` | `^0.12.0` | On-device CNN inference, interpreter lifecycle |
 | `flutter_sound` | `^9.28.0` | PCM-16 WAV recording at 16 kHz; stealth evidence capture |
 | `fftea` | `^1.5.0` | Pure Dart FFT for STFT computation in MFCC extractor |
+| `geolocator` | `^14.0.2` | High-accuracy GPS capture at SOS trigger & 10 s live location updates |
 | `audioplayers` | `^6.0.0` | Evidence Vault WAV playback via `DeviceFileSource` |
 | `flutter_contacts` | `^1.1.9+2` | Native OS address book picker; E.164 phone resolution |
 | `shared_preferences` | `^2.3.3` | Persistent contact name/phone storage |
 | `vibration` | `^2.0.0` | Looping haptic pattern during SOS countdown |
-| `http` | `^1.4.0` | Single HTTPS POST to Flask `/sos` endpoint |
+| `http` | `^1.4.0` | HTTPS POST requests to Flask `/sos` and `/track/<session_id>` endpoints |
 | `path_provider` | `^2.1.5` | Resolves `ApplicationDocumentsDirectory` for sandboxed evidence |
-| `permission_handler` | `^11.4.0` | Runtime `RECORD_AUDIO`, `READ_CONTACTS`, `VIBRATE` permissions |
+| `permission_handler` | `^11.4.0` | Runtime `RECORD_AUDIO` permission handling |
 
 ### Backend (Python)
 
 | Library | Version | Role |
 |---|---|---|
-| `Flask` | `3.1.0` | REST API framework |
+| `Flask` | `3.1.0` | REST API framework + live tracking web view |
 | `gunicorn` | `23.0.0` | Production WSGI server |
-| `twilio` | `9.4.3` | Programmable Voice outbound call API |
+| `twilio` | `9.4.3` | Programmable Voice outbound calls & SMS alerts |
 
 ### ML / Data
 
@@ -262,13 +299,15 @@ Render's free tier sends `SIGTERM` after 15 minutes of zero inbound traffic. A s
 | `RAVDESS Dataset` | Primary emotional speech training corpus |
 | `UrbanSound8K` | Background noise for augmentation |
 
-### Infrastructure
+### Infrastructure & Web Tracking
 
 | Service | Role |
 |---|---|
 | **Render** | Flask backend hosting (Web Service) |
-| **Twilio Programmable Voice** | Outbound emergency voice calls |
+| **Twilio Programmable Voice & SMS** | Outbound emergency voice calls + tracking-link SMS |
 | **UptimeRobot** | External `/ping` cron — prevents Render cold starts |
+| **Leaflet (`1.9.4`) + OpenStreetMap** | Interactive live emergency tracking map in `/track/<session_id>` |
+| **OSRM (`router.project-osrm.org`)** | Driving route calculation & turn-by-turn street instructions |
 
 ---
 
@@ -277,9 +316,9 @@ Render's free tier sends `SIGTERM` after 15 minutes of zero inbound traffic. A s
 ### Prerequisites
 
 - Flutter SDK ≥ 3.10.0 · Dart ≥ 3.0
-- Android SDK (minSdkVersion 21 / Android 5.0)
+- Android SDK (minSdkVersion via `flutter.minSdkVersion`)
 - Python 3.9+ with pip
-- Twilio account (verified phone number)
+- Twilio account (verified phone number with Voice & SMS enabled)
 - Render account (free tier works)
 
 ### 1 — Flutter App
@@ -290,13 +329,18 @@ flutter pub get
 flutter run
 ```
 
-**Android permissions** — already declared in `AndroidManifest.xml`:
+**Android permissions** — declared in `flutter_app/android/app/src/main/AndroidManifest.xml`:
 ```xml
 <uses-permission android:name="android.permission.RECORD_AUDIO"/>
 <uses-permission android:name="android.permission.INTERNET"/>
 <uses-permission android:name="android.permission.VIBRATE"/>
 <uses-permission android:name="android.permission.READ_CONTACTS"/>
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+<uses-permission android:name="android.permission.ACCESS_COURSE_LOCATION"/>
 ```
+
+> [!NOTE]
+> `ACCESS_COURSE_LOCATION` in the current manifest is a typo for `ACCESS_COARSE_LOCATION`; `ACCESS_FINE_LOCATION` covers high-accuracy GPS. Additionally, `.gitignore` currently contains `lib/`, which excludes `flutter_app/lib/models/sos_session.dart` and `flutter_app/lib/services/location_service.dart` from git tracking unless force-added or un-ignored.
 
 ### 2 — Python Backend
 
@@ -310,6 +354,9 @@ python sos_backend.py          # local dev (port 5001)
 gunicorn -w 1 -b 0.0.0.0:$PORT sos_backend:app
 ```
 
+> [!IMPORTANT]
+> Use a single worker (`-w 1`) while `SOS_SESSIONS` is stored in process memory so `POST /sos`, `POST /track/<session_id>`, and `GET /track/<session_id>` share the same session dictionary. (`requirements.txt` and the `sos_backend.py` header comment currently reference `-w 2`.)
+
 ### 3 — Environment Variables (Render Dashboard → Environment)
 
 ```bash
@@ -317,15 +364,16 @@ TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 TWILIO_AUTH_TOKEN=your_auth_token_here
 TWILIO_FROM_NUMBER=+1xxxxxxxxxx
 EMERGENCY_CONTACT_NUMBER=+91xxxxxxxxxx   # fallback if contacts list not sent
+SOS_TEST_MODE=false                      # optional: set "true" to test without Twilio calls/SMS
 ```
 
 ### 4 — Flutter → Render URL
 
-Update `_sosBackendUrl` in `flutter_app/lib/main.dart`:
+If deploying your own Render instance, update `_sosBackendUrl` in `flutter_app/lib/main.dart`:
 ```dart
-// TODO: Replace with your actual Render service URL after deploying
 static const String _sosBackendUrl = 'https://<your-service>.onrender.com/sos';
 ```
+Also update the tracking URL in `trigger_emergency_sms()` inside `sos_backend.py` to match your deployed Render service domain.
 
 ### 5 — UptimeRobot Keepalive
 
@@ -354,24 +402,32 @@ Nari_Shakti/
 │
 ├── flutter_app/
 │   ├── lib/
-│   │   ├── main.dart              # UI dashboard, radar, countdown dialog, Evidence Vault
-│   │   ├── audio_model.dart       # TFLite inference engine, temporal voting
-│   │   ├── mfcc_extractor.dart    # Pure-Dart MFCC (librosa-equivalent)
-│   │   └── sos_service.dart       # Future.wait() SOS coordinator, JSON payload
+│   │   ├── main.dart                      # UI dashboard, radar, countdown dialog, Evidence Vault
+│   │   ├── audio_model.dart               # TFLite inference engine, temporal voting
+│   │   ├── mfcc_extractor.dart            # Pure-Dart MFCC (librosa-equivalent)
+│   │   ├── sos_service.dart               # Future.wait() SOS coordinator + 10 s live GPS tracking
+│   │   ├── models/
+│   │   │   └── sos_session.dart           # SosSession model (session_id, lat, lng, accuracy)
+│   │   └── services/
+│   │       └── location_service.dart      # Geolocator permission & high-accuracy GPS helper
 │   ├── assets/
-│   │   ├── aggression_model.tflite  # 47 KB quantised CNN
-│   │   ├── aggressive_mfcc.json     # Reference MFCC for parity validation
-│   │   └── normal_mfcc.json         # Reference MFCC for parity validation
+│   │   ├── aggression_model.tflite        # 47 KB quantised CNN
+│   │   ├── aggressive_mfcc.json           # Reference MFCC for parity validation
+│   │   ├── normal_mfcc.json               # Reference MFCC for parity validation
+│   │   └── example_mfcc.json              # Sample MFCC asset
 │   ├── android/
 │   │   └── app/src/main/
-│   │       └── AndroidManifest.xml  # Runtime permissions
-│   └── pubspec.yaml               # Dart dependency graph + asset declarations
+│   │       └── AndroidManifest.xml        # Runtime permissions
+│   └── pubspec.yaml                       # Dart dependency graph + asset declarations
 │
-├── sos_backend.py                 # Flask /sos · /health · /ping endpoints
-├── requirements.txt               # Flask==3.1.0 · twilio==9.4.3 · gunicorn==23.0.0
-├── augment_data.py                # 5× audio augmentation pipeline
-├── verify_mfcc.py                 # Dart ↔ Python MFCC parity validation
-├── testing.ipynb                  # Model training & evaluation notebook
+├── sos_backend.py                         # Flask /sos · /track/<id> · /gps-test · /health · /ping
+├── server.py                              # Legacy local MFCC/TFLite /predict prototype server
+├── requirements.txt                       # Flask==3.1.0 · twilio==9.4.3 · gunicorn==23.0.0
+├── augment_data.py                        # 5× audio augmentation pipeline
+├── verify_mfcc.py                         # Dart ↔ Python MFCC parity validation
+├── script.py                              # Helper script to test POST /track/<session_id> updates
+├── agression-model.keras                  # Saved Keras model
+├── saved_model/                           # TensorFlow SavedModel export
 └── README.md
 ```
 
@@ -385,15 +441,19 @@ Nari_Shakti/
 | WAV splitting + MFCC extraction (×3) | ~80 ms |
 | TFLite inference (×3 windows) | ~30 ms |
 | 10-second failsafe countdown | 10,000 ms |
+| GPS capture (`LocationService.getCurrentPosition()`) | ~0–2,000 ms (device-dependent; skipped on failure) |
 | `Future.wait()` — recorder start + HTTP POST | ~400–800 ms |
-| Twilio call initiation per contact | ~200 ms |
-| **Total: tap → emergency contacts' phones ring** | **~13.5–14.5 s** |
+| Twilio call & SMS initiation per contact | ~200 ms |
+| **Total: tap → emergency contacts alerted** | **~13.5–16.5 s** |
 
 ---
 
 ## 🔮 Future Roadmap
 
 - [ ] **Zero-Touch Safe Word Activation** — hands-free SOS trigger via user-defined spoken keyword using on-device wake-word detection; enables SOS when the phone is out of reach or inaccessible
+- [ ] **Persistent SOS Session Storage** — move `SOS_SESSIONS` from process memory to Redis/database so tracking survives multi-worker Gunicorn deployments and server restarts
+- [ ] **Background Continuous Location Tracking** — Android foreground service + `ACCESS_BACKGROUND_LOCATION` so live GPS updates continue even when the screen locks or the app is backgrounded
+- [ ] **End SOS / Stop Tracking Control** — UI control wired to `SosService.stopLocationTracking()` and a backend route to mark an active SOS session as ended
 - [ ] **AES-256 Evidence Encryption** — local encryption for all stealth recordings before storage
 - [ ] **Background Continuous Monitoring** — passive detection loop without requiring manual tap
 - [ ] **Power Profiling** — mAh benchmarking of background MFCC extraction; RMS gate tuning for all-day viability
