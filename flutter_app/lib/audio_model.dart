@@ -82,6 +82,7 @@ class AudioModel {
         windowResults: results,
         isAggressive: false,
         isTotalSilent: true,
+        threshold: threshold,
       );
     }
 
@@ -89,6 +90,7 @@ class AudioModel {
       windowResults: results,
       isAggressive: aggressiveVotes >= minVotes,
       isTotalSilent: false,
+      threshold: threshold,
     );
   }
 
@@ -162,17 +164,29 @@ class MultiWindowResult {
   final List<PredictionResult> windowResults;
   final bool isAggressive;
   final bool isTotalSilent;
+  // Threshold actually used to decide whether a window counts as a vote.
+  final double threshold;
 
   const MultiWindowResult({
     required this.windowResults,
     required this.isAggressive,
     required this.isTotalSilent,
+    required this.threshold,
   });
 
   int get windowCount => windowResults.length;
 
   int get aggressiveVoteCount =>
-      windowResults.where((r) => !r.isSilent && r.score > 0.5).length;
+      windowResults.where((r) => !r.isSilent && r.score > threshold).length;
+
+  /// Mean model confidence across eligible (non-silent) audio windows.
+  /// This is an angry-speech score, NOT a probability of actual danger.
+  double get averageModelScore {
+    final eligible = windowResults.where((r) => !r.isSilent).toList();
+    if (eligible.isEmpty) return 0.0;
+    return eligible.map((r) => r.score).reduce((a, b) => a + b) /
+        eligible.length;
+  }
 
   double get averageRms {
     if (windowResults.isEmpty) return 0.0;

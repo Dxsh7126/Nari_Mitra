@@ -213,7 +213,10 @@ build/
 .dart_tool/
 .flutter-plugins-dependencies
 .packages
-
+root_files.rar
+Untitled-1.dart
+Untitled-2.c
+new_files/
 # Python
 .venv/
 __pycache__/

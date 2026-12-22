@@ -32,6 +32,9 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+flutter_app.rar
+lib.rar
+new_files/
 
 # Symbolication related
 app.*.symbols

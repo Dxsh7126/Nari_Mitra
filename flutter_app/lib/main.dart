@@ -290,13 +290,13 @@ class _SafetyScreenState extends State<SafetyScreen>
       if (result.isTotalSilent) {
         _showSnack('🔇 Too quiet — no speech detected.', Colors.grey.shade700);
       } else {
-        final int votes = result.windowResults
-            .where((r) => !r.isSilent && r.score > _threshold)
-            .length;
+        // Use the same threshold and vote calculation as the model decision.
+        final int votes = result.aggressiveVoteCount;
 
         if (result.isAggressive) {
           _showSosCountdownDialog(
-              threatScore: result.averageRms, votes: votes);
+              // This field carries the model score, not microphone loudness.
+              threatScore: result.averageModelScore, votes: votes);
         } else {
           _showSnack(
             '✅ Safe  |  $votes/3 flagged  |  '
